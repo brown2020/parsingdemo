@@ -1,13 +1,6 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
-  // The preview smoke gate resolves the dev branch alias and needs proof that
-  // it serves the commit under test (Vercel posts no GitHub Deployments here).
-  async headers() {
-    const sha = process.env.VERCEL_GIT_COMMIT_SHA;
-    if (!sha) return [];
-    return [{ source: "/:path*", headers: [{ key: "X-Deployment-Commit", value: sha }] }];
-  },
   images: {
     remotePatterns: [
       {
