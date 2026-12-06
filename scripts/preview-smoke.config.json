@@ -4,5 +4,22 @@
     "body": {
       "idToken": "{{ID_TOKEN}}"
     }
-  }
+  },
+  "checks": [
+    {
+      "path": "/api/convertEmlToText",
+      "method": "POST",
+      "auth": "cookie",
+      "note": "real EML conversion with the session cookie",
+      "form": {
+        "file": {
+          "filename": "preview-smoke.eml",
+          "type": "message/rfc822",
+          "content": "From: Preview Smoke <smoke@example.com>\r\nTo: Parsing Demo <demo@example.com>\r\nSubject: preview-smoke subject\r\nDate: Sun, 06 Dec 2026 00:00:00 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\npreview-smoke-eml-body-ok\r\n"
+        }
+      },
+      "expect": [200],
+      "contains": "preview-smoke-eml-body-ok"
+    }
+  ]
 }

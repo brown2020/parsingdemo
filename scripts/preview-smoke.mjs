@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* global process, console, URL, fetch, AbortSignal */
+/* global process, console, URL, fetch, AbortSignal, FormData, Blob, Buffer */
 // Signed-in smoke test against a deployed Vercel preview (real Firebase, real
 // server routes). This is the pre-main gate: it never skips. Missing E2E_*
 // credentials, a failed sign-in, any 5xx, an unexpected 401/403, or zero
@@ -46,14 +46,27 @@ function keep(res, into = jar) {
 const fill = (v, vars) => typeof v === "string" ? v.replace(/\{\{([\w:-]+)\}\}/g, (_, k) => k.startsWith("COOKIE:") ? (jar.get(k.slice(7)) ?? "") : vars[k] ?? process.env[k] ?? "")
   : Array.isArray(v) ? v.map((x) => fill(x, vars)) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x, vars)])) : v;
 
-async function call(path, { method = "GET", body, token, cookies = jar, headers = {} } = {}) {
+// Multipart body from config: { field: "text" | { filename, type, content | base64 } }.
+function toForm(spec, vars) {
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(spec)) {
+    if (v && typeof v === "object") {
+      const data = v.base64 ? Buffer.from(v.base64, "base64") : fill(v.content ?? "", vars);
+      fd.append(k, new Blob([data], { type: v.type || "application/octet-stream" }), v.filename || k);
+    } else fd.append(k, fill(String(v), vars));
+  }
+  return fd;
+}
+
+async function call(path, { method = "GET", body, form, token, cookies = jar, headers = {} } = {}) {
   const h = { origin: base, referer: base + "/", "user-agent": "preview-smoke", ...headers };
   if (bypass) h["x-vercel-protection-bypass"] = bypass;
   if (token) h.authorization = `Bearer ${token}`;
   const ck = [...cookies].map(([k, v]) => `${k}=${v}`).join("; ");
   if (ck) h.cookie = ck;
   let payload;
-  if (body !== undefined) { h["content-type"] = "application/json"; payload = JSON.stringify(body); }
+  if (form) payload = form;
+  else if (body !== undefined) { h["content-type"] = "application/json"; payload = JSON.stringify(body); }
   return fetch(base + path, { method, headers: h, body: payload, redirect: "manual", signal: AbortSignal.timeout(60000) });
 }
 
@@ -122,7 +135,7 @@ try {
     const name = `${c.method || "GET"} ${c.path}`.replace(/\{\{\w+\}\}/g, ":param");
     const useToken = c.auth !== "cookie" && c.auth !== "none";
     const kind = c.auth === "none" ? "signed-out" : "signed-in";
-    const res = await call(fill(c.path, vars), { method: c.method, body: fill(c.body, vars), token: useToken ? token : undefined, cookies: c.auth === "none" ? gateJar : jar, headers: fill(c.headers, vars) });
+    const res = await call(fill(c.path, vars), { method: c.method, body: fill(c.body, vars), form: c.form && toForm(c.form, vars), token: useToken ? token : undefined, cookies: c.auth === "none" ? gateJar : jar, headers: fill(c.headers, vars) });
     const text = await res.text();
     const exp = c.expect || null;
     let ok = exp ? exp.includes(res.status) : res.status < 500 && ![401, 403].includes(res.status) && !(res.status >= 300 && res.status < 400);
@@ -130,7 +143,7 @@ try {
     results.push({ kind, name: c.note ? `${name} (${c.note})` : name, ok, detail: `HTTP ${res.status}${process.env.PREVIEW_SMOKE_DEBUG ? " " + text.slice(0, 140).replace(/\s+/g, " ") : ""}` });
     if (!ok) fail(`${name} ${kind} returned ${res.status}`);
     if (c.signedOut !== false) {
-      const out = await call(fill(c.path, vars), { method: c.method, body: fill(c.signedOutBody ?? c.body, c.signedOutBody ? { ...vars, ID_TOKEN: FORGED } : vars), cookies: gateJar, headers: fill(c.headers, vars) });
+      const out = await call(fill(c.path, vars), { method: c.method, body: fill(c.signedOutBody ?? c.body, c.signedOutBody ? { ...vars, ID_TOKEN: FORGED } : vars), form: c.form && toForm(c.form, vars), cookies: gateJar, headers: fill(c.headers, vars) });
       const sexp = c.signedOut || [401, 403];
       let oko = sexp.includes(out.status);
       if (oko && c.signedOutContains && !(await out.text()).includes(c.signedOutContains)) oko = false;

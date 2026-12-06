@@ -15,6 +15,7 @@ concurrency:
 permissions:
   contents: read
   deployments: read
+  checks: read
   statuses: write
 
 jobs:
@@ -32,6 +33,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SHA: ${{ github.sha }}
+          BRANCH: ${{ github.ref_name }}
+          BYPASS: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
         run: |
           set -euo pipefail
           url=""
@@ -51,6 +54,37 @@ jobs:
               fi
             done
             [ -n "$url" ] && break
+
+            # This Vercel project posts a "Vercel" commit status instead of
+            # GitHub Deployments. Use the branch alias it links to, but only
+            # once that alias proves (X-Deployment-Commit) it serves $SHA.
+            sts=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/commits/$SHA/statuses?per_page=100")
+            vstate=$(printf '%s' "$sts" | jq -r 'if type=="array" then ([.[] | select(.context | test("^Vercel"))][0].state // empty) else empty end')
+            if [ "$vstate" = "failure" ] || [ "$vstate" = "error" ]; then
+              echo "Vercel deployment for $SHA failed" >&2; exit 1
+            fi
+            if [ "$vstate" = "success" ]; then
+              host=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/${{ github.repository }}/commits/$SHA/check-runs?per_page=100" |
+                jq -r '.check_runs[]?.output.summary // empty' |
+                grep -oE 'open-feedback/[a-z0-9.-]+\.vercel\.app' | head -n1 | cut -d/ -f2 || true)
+              if [ -z "$host" ]; then
+                # https://vercel.com/<team>/<project>/<id> -> <project>-git-<branch>-<team>.vercel.app
+                target=$(printf '%s' "$sts" | jq -r '[.[] | select(.context | test("^Vercel"))][0].target_url // empty')
+                team=$(printf '%s' "$target" | cut -d/ -f4); project=$(printf '%s' "$target" | cut -d/ -f5)
+                branch=$(printf '%s' "$BRANCH" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g')
+                [ -n "$team" ] && [ -n "$project" ] && host="$project-git-$branch-$team.vercel.app"
+              fi
+              if [ -n "$host" ]; then
+                hdr=()
+                [ -n "${BYPASS:-}" ] && hdr=(-H "x-vercel-protection-bypass: $BYPASS")
+                served=$(curl -sS -o /dev/null -D - "${hdr[@]}" "https://$host/" | tr -d '\r' |
+                  awk -F': ' 'tolower($1)=="x-deployment-commit"{print $2}' || true)
+                if [ "$served" = "$SHA" ]; then url="https://$host"; break; fi
+                echo "https://$host serves commit '${served:-unknown}', waiting for $SHA"
+              fi
+            fi
             sleep 15
           done
           [ -n "$url" ] || { echo "Timed out waiting for a Vercel preview of $SHA" >&2; exit 1; }
